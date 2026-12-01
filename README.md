@@ -51,6 +51,7 @@
 ## 调用模型与查看额度
 
 - **模型调用**：将客户端连接到 Magpie 网关，并选择 UnionTech 的可用模型。插件支持 Chat Completions（`/v1/chat/completions`）和原生 Responses（`/v1/responses`）直通。具体模型的可用性以上游权限和响应为准。
+- **模型元数据**：模型能力与上下文限制取自 models.dev 目录，由共享包 `magpie-models-dev` 统一加载和缓存。同一 Magpie 进程内 6 小时内只下载一次，失败后 10 分钟内不重试；插件目录下的 `plugin-work/magpie-uniontech/models-dev.json` 是跨进程重启的可选磁盘缓存。目录不可用时保留按模型 ID 推断的兜底值。
 - **额度**：在 **Usage** 中按账号查看日额度与月额度。`Used` 显示已用比例，`Left` 显示剩余比例；`—` 表示未取得有效数值。日额度于北京时间每日零点重置，月额度于每月 1 日零点重置。
 
 ## 常见问题

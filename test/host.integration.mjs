@@ -230,7 +230,7 @@ test("official magpie host receives model capabilities, prices and account-scope
   }
   const requests = (await readFile(requestsFile, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   assert.equal(requests.filter((request) => request.url.endsWith("/api/me/quota")).length, 2);
-  assert.equal(requests.filter((request) => request.url === "https://models.opencode.ai/models.json").length, 1);
+  assert.equal(requests.filter((request) => request.url === "https://models.opencode.ai/catalog.json").length, 1);
 });
 
 test("official magpie host distinguishes empty models, malformed lists and unknown numeric data", {
@@ -326,7 +326,7 @@ test("official magpie host distinguishes empty models, malformed lists and unkno
   assert.deepEqual(numericUsage.windows.map((window) => window.used), [100, 1.6]);
   const requests = (await readFile(requestsFile, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
   assert.equal(requests.filter((request) => request.url.endsWith("/api/me/quota")).length, 3);
-  assert.equal(requests.filter((request) => request.url === "https://models.opencode.ai/models.json").length, 1);
+  assert.equal(requests.filter((request) => request.url === "https://models.opencode.ai/catalog.json").length, 1);
 });
 
 test("official magpie host reports invalid import rows and files without losing valid accounts", {

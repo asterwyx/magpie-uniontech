@@ -6,6 +6,9 @@
   "author": "UnionTech",
   "type": "module",
   "main": "./index.mjs",
+  "dependencies": {
+    "magpie-models-dev": "git+https://github.com/asterwyx/magpie-models-dev.git#v1.0.0"
+  },
   "files": [
     "index.mjs",
     "lib.mjs",

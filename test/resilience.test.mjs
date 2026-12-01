@@ -1,28 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import timers from "node:timers/promises";
 
 import {
   importAccounts,
-  loadModelsDev,
   readModelIds,
   readQuotaCached,
   requestJson,
   usageFromQuota,
 } from "../lib.mjs";
 
-const SOURCE = "https://models.opencode.ai/models.json";
 const NOW = Date.parse("2026-11-23T02:00:00Z");
-const CATALOG = {
-  "deepseek/fixture-model": {
-    name: "Fixture Model",
-    limit: { context: 4096, output: 1024 },
-    modalities: { input: ["text"], output: ["text"] },
-  },
-};
 
 function quota(remaining = 98.4) {
   return {
@@ -55,14 +44,6 @@ function deferred() {
 
 function nextTurn() {
   return timers.setImmediate();
-}
-
-async function cacheFileFor(context, contents) {
-  const folder = await mkdtemp(join(tmpdir(), "magpie-uniontech-test-"));
-  context.after(() => rm(folder, { recursive: true, force: true }));
-  const cacheFile = join(folder, "models-dev.json");
-  if (contents) await writeFile(cacheFile, JSON.stringify(contents));
-  return cacheFile;
 }
 
 function mockRequestTimers(context) {
@@ -561,100 +542,6 @@ for (const [period, boundary] of [
     assert.equal(requests, 2);
   });
 }
-
-test("models metadata requests ignore obsolete cached URLs and their validators", async (context) => {
-  const cacheFile = await cacheFileFor(context, {
-    source: "https://models.dev/models.json",
-    fetchedAt: Date.now() - 7 * 60 * 60 * 1000,
-    etag: '"old-source"',
-    lastModified: "Sun, 22 Nov 2026 00:00:00 GMT",
-    entries: [["fixture-model", { provider: "deepseek", entry: { name: "Old Model" } }]],
-  });
-  const requests = [];
-  const fetchImpl = async (url, { headers }) => {
-    requests.push(url);
-    assert.equal(headers["If-None-Match"], undefined);
-    assert.equal(headers["If-Modified-Since"], undefined);
-    return jsonResponse(CATALOG, 200, { etag: '"new-source"' });
-  };
-
-  const index = await loadModelsDev({ cacheFile, fetchImpl });
-  assert.deepEqual(requests, [SOURCE]);
-  assert.equal(index.get("fixture-model").entry.name, "Fixture Model");
-  const saved = JSON.parse(await readFile(cacheFile, "utf8"));
-  assert.equal(saved.source, SOURCE);
-  assert.equal(saved.etag, '"new-source"');
-  assert.equal(saved.sources, undefined);
-});
-
-test("an empty metadata cache is not treated as fresh", async (context) => {
-  const cacheFile = await cacheFileFor(context, {
-    source: SOURCE,
-    fetchedAt: Date.now(),
-    etag: '"empty"',
-    entries: [],
-  });
-  let requests = 0;
-  const fetchImpl = async (url, { headers }) => {
-    requests += 1;
-    assert.equal(url, SOURCE);
-    assert.equal(headers["If-None-Match"], undefined);
-    return jsonResponse(CATALOG);
-  };
-
-  const index = await loadModelsDev({ cacheFile, fetchImpl });
-  assert.equal(index.size, 1);
-  assert.equal(requests, 1);
-});
-
-test("same-source metadata validators survive disk reloads and 304 replies", async (context) => {
-  const cacheFile = await cacheFileFor(context, {
-    source: SOURCE,
-    fetchedAt: Date.now() - 7 * 60 * 60 * 1000,
-    etag: '"same-source"',
-    lastModified: "Mon, 23 Nov 2026 00:00:00 GMT",
-    entries: [["fixture-model", { provider: "deepseek", entry: CATALOG["deepseek/fixture-model"] }]],
-  });
-  let requests = 0;
-  const fetchImpl = async (url, { headers }) => {
-    requests += 1;
-    assert.equal(url, SOURCE);
-    assert.equal(headers["If-None-Match"], '"same-source"');
-    assert.equal(headers["If-Modified-Since"], "Mon, 23 Nov 2026 00:00:00 GMT");
-    return new Response(null, { status: 304 });
-  };
-
-  const index = await loadModelsDev({ cacheFile, fetchImpl });
-  assert.equal(index.get("fixture-model").entry.name, "Fixture Model");
-  assert.equal(requests, 1);
-  assert.equal(await loadModelsDev({ cacheFile, fetchImpl }), index);
-  assert.equal(requests, 1);
-});
-
-test("cancelling one metadata reader leaves the shared public download running", async (context) => {
-  const cacheFile = await cacheFileFor(context);
-  const response = deferred();
-  const controller = new AbortController();
-  const reason = new Error("Metadata reader cancelled");
-  let requests = 0;
-  let transportSignal;
-  const fetchImpl = async (_url, { signal }) => {
-    requests += 1;
-    transportSignal = signal;
-    return response.promise;
-  };
-
-  const first = loadModelsDev({ cacheFile, fetchImpl, signal: controller.signal });
-  const firstFailure = assert.rejects(first, (error) => error === reason);
-  const second = loadModelsDev({ cacheFile, fetchImpl });
-  controller.abort(reason);
-  await firstFailure;
-  assert.equal(transportSignal.aborted, false);
-  response.resolve(jsonResponse(CATALOG));
-  const index = await second;
-  assert.equal(index.get("fixture-model").entry.name, "Fixture Model");
-  assert.equal(requests, 1);
-});
 
 test("imports beyond the host limit fail before any account is queried", async () => {
   const accounts = Array.from({ length: 101 }, (_, index) => ({
