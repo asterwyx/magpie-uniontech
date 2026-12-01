@@ -12,9 +12,9 @@ function response(data, status = 200) {
 globalThis.fetch = async (input, init = {}) => {
   const url = String(input);
   const headers = new Headers(init.headers);
-  if (url === "https://models.opencode.ai/models.json") {
+  if (url === "https://models.opencode.ai/catalog.json") {
     appendFileSync(fixtures.requestsFile, `${JSON.stringify({ url })}\n`);
-    return response(fixtures.catalog);
+    return response({ models: fixtures.catalog, providers: {} });
   }
   if (url === "https://ai.uniontech.com/api/me/quota") {
     const account = fixtures.accounts.find((item) =>
