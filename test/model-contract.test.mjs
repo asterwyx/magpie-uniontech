@@ -172,6 +172,40 @@ test("unknown prices do not inherit the host's default zero cost", () => {
   assert.deepEqual(provider, before);
 });
 
+test("configured prices survive when models.dev has no price data", () => {
+  const provider = structuredClone(PROVIDER);
+  provider.models["fixture-text-model"] = {
+    cost: { input: 9, output: 8, cache: { read: 1, write: 2 } },
+  };
+  const before = structuredClone(provider);
+  const model = modelForHost(provider, "fixture-text-model");
+  assert.deepEqual(model.cost, { input: 9, output: 8, cache: { read: 1, write: 2 } });
+  assert.deepEqual(provider, before);
+});
+
+test("configured limits override catalog values but the host's zero defaults do not", () => {
+  const configured = structuredClone(PROVIDER);
+  configured.models["glm-5.3-flash"] = { limit: { context: 4096, output: 512 } };
+  assert.deepEqual(
+    modelForHost(configured, "glm-5.3-flash", ENTRY).limit,
+    { context: 4096, output: 512 },
+  );
+
+  const hostDefaults = structuredClone(PROVIDER);
+  hostDefaults.models["glm-5.3-flash"] = { limit: { context: 0, output: 0 } };
+  assert.deepEqual(
+    modelForHost(hostDefaults, "glm-5.3-flash", ENTRY).limit,
+    { context: 1_000_000, output: 131_072 },
+  );
+});
+
+test("catalog input limits are mapped to the host model limit", () => {
+  const model = modelForHost(PROVIDER, "fixture-text-model", {
+    limit: { context: 8192, input: 4096, output: 1024 },
+  });
+  assert.deepEqual(model.limit, { context: 8192, input: 4096, output: 1024 });
+});
+
 test("models declare native Responses passthrough alongside Chat Completions", () => {
   const model = modelForHost(PROVIDER, "fixture-text-model");
   assert.deepEqual(model.also, ["@ai-sdk/openai"]);
