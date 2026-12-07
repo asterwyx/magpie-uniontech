@@ -283,6 +283,7 @@ function fromModelsDev(id, entry) {
   const input = modalityList(entry.modalities?.input, inferred.modalities.input);
   const output = modalityList(entry.modalities?.output, inferred.modalities.output);
   const context = finiteNumber(entry.limit?.context);
+  const maxInput = finiteNumber(entry.limit?.input);
   const maxOutput = finiteNumber(entry.limit?.output);
   const cost = Object.fromEntries(
     ["input", "output", "cache_read", "cache_write"]
@@ -294,6 +295,7 @@ function fromModelsDev(id, entry) {
     limit: {
       context: context !== null && context > 0 ? context : inferred.limit.context,
       output: maxOutput !== null && maxOutput >= 0 ? maxOutput : inferred.limit.output,
+      ...(maxInput !== null && maxInput >= 0 ? { input: maxInput } : {}),
     },
     modalities: { input, output },
     reasoning: typeof entry.reasoning === "boolean" ? entry.reasoning : inferred.reasoning,
@@ -329,6 +331,29 @@ function modalityFlags(modalities) {
   );
 }
 
+function limitForHost(existing, metadata) {
+  const limit = { ...existing };
+  for (const key of ["context", "input", "output"]) {
+    const configured = finiteNumber(existing?.[key]);
+    if (configured !== null && configured > 0) continue;
+    if (metadata?.[key] !== undefined) limit[key] = metadata[key];
+  }
+  return limit;
+}
+
+function costForHost(existing, metadata) {
+  if (metadata.cost) {
+    return {
+      input: metadata.cost.input,
+      output: metadata.cost.output,
+      cache: { read: metadata.cost.cache_read, write: metadata.cost.cache_write },
+    };
+  }
+  const configured = [existing?.input, existing?.output, existing?.cache?.read, existing?.cache?.write]
+    .some((amount) => typeof amount === "number" && Number.isFinite(amount) && amount !== 0);
+  return configured ? { ...existing, cache: { ...existing.cache } } : undefined;
+}
+
 export function modelForHost(provider, id, entry) {
   const metadata = modelConfig(id, entry);
   const existing = provider.models?.[id] ?? {};
@@ -346,7 +371,7 @@ export function modelForHost(provider, id, entry) {
     status: existing.status ?? "active",
     headers: { ...existing.headers },
     options: { ...existing.options },
-    limit: { ...existing.limit, ...metadata.limit },
+    limit: limitForHost(existing.limit, metadata.limit),
     capabilities: {
       ...existing.capabilities,
       temperature: metadata.temperature ?? existing.capabilities?.temperature ?? true,
@@ -364,11 +389,7 @@ export function modelForHost(provider, id, entry) {
     ...(typeof metadata.temperature === "boolean" ? { temperature: metadata.temperature } : {}),
     ...(entry?.family ? { family: entry.family } : {}),
     ...(entry?.release_date ? { release_date: entry.release_date } : {}),
-    cost: metadata.cost ? {
-      input: metadata.cost.input,
-      output: metadata.cost.output,
-      cache: { read: metadata.cost.cache_read, write: metadata.cost.cache_write },
-    } : undefined,
+    cost: costForHost(existing.cost, metadata),
   };
 }
 
