@@ -1,14 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { clearCatalogCache, indexModels } from "magpie-models-dev";
 import UnionTechPlugin from "../index.mjs";
 
 import {
   authParts,
   authorizeAccount,
-  buildModelsDevIndex,
   importAccounts,
-  loadModelsDev,
   modelConfig,
+  modelForHost,
   modelsFromQuota,
   naturalResetAt,
   parseAccountImport,
@@ -17,6 +17,8 @@ import {
   requestJson,
   usageFromQuota,
 } from "../lib.mjs";
+
+test.beforeEach(() => clearCatalogCache());
 
 const QUOTA = {
   user: {
@@ -203,72 +205,31 @@ test("modelConfig infers models models.dev does not have", () => {
   assert.equal(modelConfig("unknown-vl").attachment, true);
 });
 
-test("buildModelsDevIndex prefers the upstream vendor over resellers", () => {
-  const index = buildModelsDevIndex({
-    "reseller/glm-5.2": { name: "Reseller GLM" },
-    "zhipuai/glm-5.2": { name: "GLM-5.2" },
-  });
-  assert.equal(index.get("glm-5.2").provider, "zhipuai");
-  assert.equal(index.get("glm-5.2").entry.name, "GLM-5.2");
-});
-
-test("loadModelsDev falls back to an alternate mirror", async () => {
-  const seen = [];
-  const fetchImpl = async (url) => {
-    seen.push(url);
-    if (url !== "https://models.opencode.ai/models.json") {
-      throw new Error("unreachable");
-    }
-    return jsonResponse({
-      "deepseek/deepseek-v4-pro-0813": {
-        name: "DeepSeek V4 Pro 0813",
-        reasoning: true,
-        tool_call: true,
-        limit: { context: 1_000_000, output: 384_000 },
-        modalities: { input: ["text"], output: ["text"] },
+test("modelForHost consumes an entry normalized by the shared catalog", () => {
+  const entry = indexModels({
+    opencode: {
+      models: {
+        "glm-5.2": {
+          id: "glm-5.2",
+          name: "GLM-5.2",
+          modalities: { input: ["text", "image"], output: ["text"] },
+          capabilities: {
+            tools: { supported: true },
+            reasoning: { supported: true, effort: ["low", "high"] },
+            temperature: false,
+          },
+          limit: { context: 1_000_000, output: 131_072 },
+        },
       },
-    });
-  };
-  const index = await loadModelsDev({ fetchImpl, force: true });
-  assert.equal(index.get("deepseek-v4-pro-0813").entry.name, "DeepSeek V4 Pro 0813");
-  assert.ok(seen.includes("https://models.opencode.ai/models.json"));
-});
-
-test("loadModelsDev follows ETag with If-None-Match", async () => {
-  const seen = [];
-  const fetchImpl = async (url, init) => {
-    seen.push({ url, headers: init?.headers ?? {} });
-    if (url !== "https://models.opencode.ai/models.json") {
-      throw new Error("unreachable");
-    }
-    if (init?.headers?.["If-None-Match"] === '"v1"') {
-      return new Response(null, { status: 304 });
-    }
-    return new Response(JSON.stringify({
-      "deepseek/deepseek-v4-pro-0813": {
-        name: "DeepSeek V4 Pro 0813",
-        reasoning: true,
-        tool_call: true,
-        limit: { context: 1_000_000, output: 384_000 },
-        modalities: { input: ["text"], output: ["text"] },
-      },
-    }), {
-      status: 200,
-      headers: {
-        "content-type": "application/json",
-        etag: '"v1"',
-      },
-    });
-  };
-
-  const first = await loadModelsDev({ fetchImpl, force: true });
-  const second = await loadModelsDev({ fetchImpl, force: true });
-  assert.equal(first.get("deepseek-v4-pro-0813").entry.name, "DeepSeek V4 Pro 0813");
-  assert.equal(second.get("deepseek-v4-pro-0813").entry.name, "DeepSeek V4 Pro 0813");
-  assert.ok(seen.some(({ url, headers }) =>
-    url === "https://models.opencode.ai/models.json" &&
-    headers["If-None-Match"] === '"v1"'
-  ));
+    },
+  }).get("glm-5.2");
+  const model = modelForHost({ id: "uniontech", models: {} }, "glm-5.2", entry);
+  assert.equal(model.name, "GLM-5.2");
+  assert.equal(model.limit.context, 1_000_000);
+  assert.equal(model.capabilities.reasoning, true);
+  assert.equal(model.capabilities.toolcall, true);
+  assert.equal(model.capabilities.input.image, true);
+  assert.equal(model.capabilities.temperature, false);
 });
 
 test("modelsFromQuota ignores unavailable groups", () => {
@@ -307,8 +268,8 @@ test("the models hook returns an empty list without mutating the provider or inv
       requests += 1;
       return jsonResponse(quota);
     }
-    assert.equal(url, "https://models.opencode.ai/models.json");
-    return jsonResponse({ "fixture/fixture-model": { name: "Fixture Model" } });
+    assert.equal(url, "https://models.opencode.ai/catalog.json");
+    return jsonResponse({ models: { "fixture/fixture-model": { name: "Fixture Model" } }, providers: {} });
   });
   const plugin = await UnionTechPlugin();
   const provider = { id: "uniontech", models: { "outdated-model": { id: "outdated-model" } } };

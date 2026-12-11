@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { createCatalogLoader } from "magpie-models-dev";
 
 import {
   API_HOST,
@@ -6,7 +7,6 @@ import {
   authParts,
   authorizeAccount,
   importAccounts,
-  loadModelsDev,
   modelForHost,
   modelsFromQuota,
   providerConfig,
@@ -18,6 +18,10 @@ export default async function UnionTechPlugin(input = {}) {
   const cacheFile = input.directory
     ? join(input.directory, "plugin-work", "magpie-uniontech", "models-dev.json")
     : "";
+  const catalogLoader = createCatalogLoader({
+    cacheFile,
+    timeout: 4_000,
+  });
 
   return {
     config: async (cfg) => {
@@ -120,11 +124,11 @@ export default async function UnionTechPlugin(input = {}) {
         try {
           const [quota, catalog] = await Promise.all([
             readQuotaCached(systemToken, { signal }),
-            loadModelsDev({ signal, cacheFile }),
+            catalogLoader.load({ signal }),
           ]);
           const ids = modelsFromQuota(quota);
           return Object.fromEntries(
-            ids.map((id) => [id, modelForHost(provider, id, catalog.get(id.toLowerCase())?.entry)]),
+            ids.map((id) => [id, modelForHost(provider, id, catalog.get(id.toLowerCase()))]),
           );
         } catch (error) {
           if (error?.status === 401 || error?.status === 403) {
