@@ -12,7 +12,7 @@ export const PROVIDER_ID = "uniontech";
 export const API_HOST = "https://ai.uniontech.com";
 
 const QUOTA_PATH = "/api/me/quota";
-const REQUEST_BUDGET_MS = 20_000;
+export const REQUEST_BUDGET_MS = 15_000;
 const REQUEST_ATTEMPTS = 2;
 const REQUEST_RETRY_DELAY_MS = 250;
 const QUOTA_CACHE_MS = 30_000;
@@ -648,6 +648,29 @@ function pruneQuotaCache(now) {
   }
 }
 
+function onWaiterAbort(entry) {
+  for (const waiter of entry.listeners) {
+    if (!waiter.signal || !waiter.signal.aborted) return;
+  }
+  if (!entry.aborted) {
+    entry.aborted = true;
+    entry.operationController.abort(new Error("All quota readers were cancelled"));
+  }
+}
+
+function trackWaiter(entry, signal) {
+  const waiter = { signal, abort: () => onWaiterAbort(entry) };
+  signal?.addEventListener("abort", waiter.abort, { once: true });
+  entry.listeners.add(waiter);
+}
+
+function releaseWaiters(entry) {
+  for (const waiter of entry.listeners) {
+    waiter.signal?.removeEventListener("abort", waiter.abort);
+  }
+  entry.listeners.clear();
+}
+
 export async function readQuotaCached(
   systemToken,
   {
@@ -658,15 +681,29 @@ export async function readQuotaCached(
   } = {},
 ) {
   signal?.throwIfAborted();
+  const key = JSON.stringify([systemToken]);
   const now = Date.now();
   pruneQuotaCache(now);
   if (!force) {
-    const cached = quotaCache.get(systemToken);
+    const cached = quotaCache.get(key);
     if (cached && now - cached.at < ttlMs) return cached.data;
   }
-  const pending = quotaInflight.get(systemToken);
-  if (pending) return waitForRequest(pending, signal);
-  const operationSignal = requestSignal(undefined, REQUEST_BUDGET_MS);
+  const pending = quotaInflight.get(key);
+  if (pending && !pending.aborted) {
+    trackWaiter(pending, signal);
+    return waitForRequest(pending.task, signal);
+  }
+  const operationController = new AbortController();
+  const entry = {
+    task: null,
+    listeners: new Set(),
+    aborted: false,
+    operationController,
+  };
+  const operationSignal = AbortSignal.any([
+    operationController.signal,
+    AbortSignal.timeout(REQUEST_BUDGET_MS),
+  ]);
   const task = (async () => {
     while (!operationSignal.aborted) {
       const startedAt = new Date(Date.now());
@@ -680,7 +717,7 @@ export async function readQuotaCached(
       });
       const at = Date.now();
       if (at >= resetAt) continue;
-      quotaCache.set(systemToken, {
+      quotaCache.set(key, {
         at,
         expiresAt: Math.min(at + QUOTA_CACHE_MS, resetAt),
         data,
@@ -689,9 +726,20 @@ export async function readQuotaCached(
       return data;
     }
     operationSignal.throwIfAborted();
-  })().finally(() => quotaInflight.delete(systemToken));
-  quotaInflight.set(systemToken, task);
+  })();
+  entry.task = task;
+  task.finally(() => {
+    releaseWaiters(entry);
+    if (quotaInflight.get(key) === entry) quotaInflight.delete(key);
+  }).catch(() => {});
+  quotaInflight.set(key, entry);
+  trackWaiter(entry, signal);
   return waitForRequest(task, signal);
+}
+
+export function quotaWaiterCount(key) {
+  const pending = quotaInflight.get(key);
+  return pending ? pending.listeners.size : 0;
 }
 
 export function parseModelIds(payload) {
@@ -748,7 +796,12 @@ export async function authorizeAccount(
     if (!jobId) {
       return { type: "failed", error: "UnionTech 用户信息缺少 job_id" };
     }
-    await readModelIds(jobId, apiKey, { signal, fetchImpl });
+    try {
+      await readModelIds(jobId, apiKey, { signal, fetchImpl });
+    } catch (error) {
+      if (error?.status === 401) throw error;
+      if (error?.status !== 403 && error?.status !== 404) throw error;
+    }
     return {
       type: "success",
       key: apiKey,
