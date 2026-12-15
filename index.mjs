@@ -9,6 +9,7 @@ import {
   loadModelsDev,
   modelForHost,
   modelsFromQuota,
+  modelsFromStatic,
   providerConfig,
   readQuotaCached,
   usageFromQuota,
@@ -29,23 +30,37 @@ export default async function UnionTechPlugin(input = {}) {
       methods: [
         {
           type: "api",
-          label: "系统访问令牌 + API Key",
+          label: "系统访问令牌（可选）+ API Key",
           labels: {
-            zh: "系统访问令牌 + API Key",
+            zh: "系统访问令牌（可选）+ API Key",
           },
           prompts: [
             {
               type: "password",
               key: "systemToken",
-              message: "System access token",
+              message: "System access token (optional)",
               messages: {
-                zh: "系统访问令牌",
+                zh: "系统访问令牌（可选）",
               },
-              placeholder: "用于获取用户信息和额度",
+              placeholder: "用于获取账号信息、动态模型和额度；不填则使用内置模型列表",
               validate: (value) =>
-                typeof value === "string" && value.trim()
+                value == null || typeof value === "string"
                   ? undefined
-                  : "请填写系统访问令牌",
+                  : "系统访问令牌格式无效",
+            },
+            {
+              type: "text",
+              key: "jobId",
+              message: "Employee ID (required without system token)",
+              messages: {
+                zh: "工号（不填系统访问令牌时必填）",
+              },
+              placeholder: "例如 UT005218",
+              condition: (inputs) => !String(inputs?.systemToken ?? "").trim(),
+              validate: (value) =>
+                value == null || typeof value === "string"
+                  ? undefined
+                  : "工号格式无效",
             },
             {
               type: "password",
@@ -86,8 +101,8 @@ export default async function UnionTechPlugin(input = {}) {
         const { systemToken } = account;
         if (!systemToken) {
           return {
-            error: "UnionTech 账号缺少系统访问令牌，请重新登录",
-            signIn: "expired",
+            error: "未填写系统访问令牌，无法查看额度",
+            signIn: "kept",
           };
         }
         try {
@@ -115,7 +130,7 @@ export default async function UnionTechPlugin(input = {}) {
       models: async (provider, { auth, signal } = {}) => {
         if (!auth) return provider.models;
         const { systemToken } = authParts(auth);
-        if (!systemToken) throw new Error("UnionTech 账号缺少系统访问令牌，请重新登录");
+        if (!systemToken) return modelsFromStatic(provider);
 
         try {
           const [quota, catalog] = await Promise.all([

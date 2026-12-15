@@ -393,6 +393,29 @@ export function modelForHost(provider, id, entry) {
   };
 }
 
+let staticModelsCache;
+
+export function loadStaticModels() {
+  if (staticModelsCache) return staticModelsCache;
+  const raw = JSON.parse(readFileSync(new URL("./data/models.json", import.meta.url), "utf8"));
+  const models = new Map();
+  for (const item of Array.isArray(raw?.models) ? raw.models : []) {
+    const id = clean(item?.id);
+    if (!id) continue;
+    const entry = { ...item };
+    delete entry.id;
+    models.set(id, entry);
+  }
+  staticModelsCache = models;
+  return models;
+}
+
+export function modelsFromStatic(provider) {
+  return Object.fromEntries(
+    [...loadStaticModels()].map(([id, entry]) => [id, modelForHost(provider, id, entry)]),
+  );
+}
+
 function inferModelConfig(id) {
   const lower = String(id).toLowerCase();
   if (/flux|image|imagen|dall-e|seedream|cogview|wanx/.test(lower)) {
@@ -728,13 +751,34 @@ export async function authorizeAccount(
   { signal, fetchImpl = globalThis.fetch } = {},
 ) {
   const systemToken = clean(inputs?.systemToken);
+  const jobIdInput = clean(inputs?.jobId);
   const apiKey = clean(inputs?.apiKey);
+  const email = clean(inputs?.email);
 
-  if (!systemToken) {
-    return { type: "failed", error: "请填写系统访问令牌" };
-  }
   if (!apiKey) {
     return { type: "failed", error: "请填写 API Key" };
+  }
+
+  if (!systemToken) {
+    if (!jobIdInput) {
+      return { type: "failed", error: "未填写系统访问令牌时请填写工号" };
+    }
+    try {
+      await readModelIds(jobIdInput, apiKey, { signal, fetchImpl });
+      return {
+        type: "success",
+        key: apiKey,
+        metadata: {
+          jobId: jobIdInput,
+          email: email || jobIdInput,
+        },
+      };
+    } catch (error) {
+      return {
+        type: "failed",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   try {
@@ -777,11 +821,12 @@ function importEntry(value) {
     value.access_token ??
     value.token,
   );
+  const jobId = clean(value.jobId ?? value.job_id);
   const apiKey = clean(value.apiKey ?? value.api_key ?? value.key);
   const email = clean(value.email);
   const missing = [];
-  if (!systemToken) missing.push("系统访问令牌（systemToken）");
   if (!apiKey) missing.push("API Key（apiKey）");
+  if (!systemToken && !jobId) missing.push("工号（jobId）或系统访问令牌（systemToken）");
   if (missing.length) {
     return {
       type: "failed",
@@ -791,6 +836,7 @@ function importEntry(value) {
   }
   return {
     systemToken,
+    jobId,
     apiKey,
     email,
   };
@@ -840,12 +886,14 @@ export async function importAccounts(
       position: `第 ${fileIndex + 1} 个文件，第 ${itemIndex + 1} 项`,
     })));
   if (!entries.length) {
-    return [{ type: "failed", error: "没有识别到账号；请提供 JSON 数组，每项包含 systemToken 和 apiKey" }];
+    return [{ type: "failed", error: "没有识别到账号；请提供 JSON 数组，每项包含 apiKey，以及工号（jobId）或系统访问令牌（systemToken）" }];
   }
   const seen = new Set();
   const unique = entries.filter((entry) => {
     if (entry.type === "failed") return true;
-    const key = `${entry.systemToken}\n${entry.apiKey}`;
+    const key = entry.systemToken
+      ? `${entry.systemToken}\n${entry.apiKey}`
+      : `${entry.jobId}\n${entry.apiKey}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
