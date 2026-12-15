@@ -9,6 +9,7 @@
   "files": [
     "index.mjs",
     "lib.mjs",
+    "data/models.json",
     "icon.svg",
     "README.md"
   ],
