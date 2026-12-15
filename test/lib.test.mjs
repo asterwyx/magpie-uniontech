@@ -15,6 +15,7 @@ import {
   naturalResetAt,
   parseAccountImport,
   providerConfig,
+  REQUEST_BUDGET_MS,
   readModelIds,
   readQuotaCached,
   requestJson,
@@ -643,6 +644,40 @@ test("authorizeAccount rejects a refused API key", async () => {
   );
   assert.equal(result.type, "failed");
   assert.match(result.error, /API Key/);
+});
+
+test("authorizeAccount accepts keys without model list permission but still rejects 401", async () => {
+  for (const status of [403, 404]) {
+    const result = await authorizeAccount(
+      { systemToken: `system-token-${status}`, apiKey: `limited-key-${status}` },
+      {
+        fetchImpl: async (url) => {
+          if (url.endsWith("/api/me/quota")) return jsonResponse(QUOTA);
+          if (url.includes("/v1/models")) return jsonResponse({ detail: "no model access" }, status);
+          throw new Error(`unexpected URL ${url}`);
+        },
+      },
+    );
+    assert.equal(result.type, "success");
+  }
+
+  const unauthorized = await authorizeAccount(
+    { systemToken: "unauthorized-system", apiKey: "unauthorized-api-key" },
+    {
+      fetchImpl: async (url) => {
+        if (url.endsWith("/api/me/quota")) return jsonResponse(QUOTA);
+        if (url.includes("/v1/models")) return jsonResponse({ detail: "bad key" }, 401);
+        throw new Error(`unexpected URL ${url}`);
+      },
+    },
+  );
+  assert.equal(unauthorized.type, "failed");
+  assert.match(unauthorized.error, /API Key 无效或已过期/);
+});
+
+test("plugin request budget stays below the host default model list wait", () => {
+  assert.ok(REQUEST_BUDGET_MS > 0);
+  assert.ok(REQUEST_BUDGET_MS < 20_000);
 });
 
 test("usage marks only 401 as expired and keeps 403 as a plain HTTP error", async (context) => {

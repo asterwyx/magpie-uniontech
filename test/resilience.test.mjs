@@ -154,6 +154,40 @@ test("an already cancelled quota reader starts no request", async () => {
   assert.equal(requests, 0);
 });
 
+test("cancelling every shared quota reader aborts the underlying request", async () => {
+  const response = deferred();
+  const reasons = [new Error("First reader cancelled"), new Error("Second reader cancelled")];
+  let requests = 0;
+  let transportSignal;
+  const fetchImpl = async (_url, { signal }) => {
+    requests += 1;
+    transportSignal = signal;
+    return response.promise;
+  };
+
+  const firstController = new AbortController();
+  const secondController = new AbortController();
+  const first = readQuotaCached("all-readers-cancelled", {
+    signal: firstController.signal,
+    fetchImpl,
+  });
+  const second = readQuotaCached("all-readers-cancelled", {
+    signal: secondController.signal,
+    fetchImpl,
+  });
+  const failures = Promise.all([
+    assert.rejects(first, (error) => error === reasons[0]),
+    assert.rejects(second, (error) => error === reasons[1]),
+  ]);
+  await nextTurn();
+  firstController.abort(reasons[0]);
+  secondController.abort(reasons[1]);
+  await failures;
+
+  assert.equal(requests, 1);
+  assert.equal(transportSignal.aborted, true);
+});
+
 test("different accounts read their own raw quota concurrently", async () => {
   const response = deferred();
   const authorizations = [];
@@ -240,7 +274,7 @@ test("each account reuses only its latest raw quota without changing older snaps
   assert.deepEqual(first, quota(80));
 });
 
-for (const responseDelay of [10_000, 19_999]) {
+for (const responseDelay of [10_000, 14_999]) {
   test(`a quota response taking ${responseDelay}ms succeeds once for shared readers within the total budget`, async (context) => {
     const tick = mockRequestTimers(context);
     let requests = 0;
@@ -268,7 +302,7 @@ for (const responseDelay of [10_000, 19_999]) {
     tick(responseDelay - 9_000);
     await nextTurn();
     const completedOnTime = completed;
-    tick(20_000 - responseDelay);
+    tick(15_000 - responseDelay);
     await pending;
 
     assert.equal(abortedAtNineSeconds, false);
@@ -286,7 +320,7 @@ test("a slow retry uses the remaining total budget after a fast network failure"
   const fetchImpl = async (_url, { signal }) => {
     requests += 1;
     if (requests === 1) throw new Error("Temporary connection failure");
-    await timers.setTimeout(18_000, undefined, { signal });
+    await timers.setTimeout(14_000, undefined, { signal });
     return jsonResponse(quota());
   };
   const task = requestJson("/api/me/quota", {}, { fetchImpl }).then(
@@ -300,7 +334,7 @@ test("a slow retry uses the remaining total budget after a fast network failure"
   tick(1);
   await nextTurn();
   assert.equal(requests, 2);
-  tick(18_000);
+  tick(14_000);
   const result = await task;
   assert.equal(result.error, undefined);
   assert.deepEqual(result.data, quota());
@@ -319,7 +353,7 @@ test("a hung first attempt can wait for the full budget but cannot retry beyond 
   };
   const task = requestJson("/api/me/quota", {}, { fetchImpl }).finally(() => { finished = true; });
   const failure = assert.rejects(task, { name: "TimeoutError" });
-  tick(19_999);
+  tick(14_999);
   await nextTurn();
   const finishedEarly = finished;
   tick(1);
@@ -350,14 +384,14 @@ test("a slow response body shares the full request budget without a shorter time
   assert.deepEqual(result.data, quota());
 });
 
-test("Retry-After is respected and retry attempts share a 20-second deadline", async (context) => {
+test("Retry-After is respected and retry attempts share a 15-second deadline", async (context) => {
   const tick = mockRequestTimers(context);
   let requests = 0;
   const fetchImpl = async (_url, { signal }) => {
     requests += 1;
     if (requests === 1) {
       await timers.setTimeout(8_000);
-      return jsonResponse({ detail: "busy" }, 503, { "retry-after": "6" });
+      return jsonResponse({ detail: "busy" }, 503, { "retry-after": "5" });
     }
     return new Promise((_resolve, reject) => {
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
@@ -369,13 +403,13 @@ test("Retry-After is respected and retry attempts share a 20-second deadline", a
   tick(8_000);
   await nextTurn();
   assert.equal(requests, 1);
-  tick(5_999);
+  tick(4_999);
   await nextTurn();
   assert.equal(requests, 1);
   tick(1);
   await nextTurn();
   assert.equal(requests, 2);
-  tick(6_000);
+  tick(2_000);
   await failure;
   assert.equal(requests, 2);
 });
