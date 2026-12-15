@@ -8,7 +8,6 @@ import {
   buildModelsDevIndex,
   importAccounts,
   loadModelsDev,
-  loadStaticModels,
   modelConfig,
   modelsFromQuota,
   naturalResetAt,
@@ -46,18 +45,6 @@ const QUOTA = {
 const NOW = new Date("2026-11-23T02:00:00Z");
 const DAY_RESET = "2026-11-23T16:00:00.000Z";
 const MONTH_RESET = "2026-11-30T16:00:00.000Z";
-const STATIC_MODEL_IDS = [
-  "glm-5.3",
-  "deepseek-v4-pro-0813",
-  "deepseek-v4.1-flash-1017",
-  "kimi-k3.1-pro",
-  "minimax-m3.1-flash",
-  "minimax-m4",
-  "deepseek-v4.1-flash-1214",
-  "glm-5.3-flash",
-  "MiniMax-M3",
-  "qwen3.8-flash",
-];
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -335,45 +322,6 @@ test("the models hook returns an empty list without mutating the provider or inv
   assert.equal(requests, 1);
 });
 
-test("static model list mirrors the UnionTech models with models.dev metadata", () => {
-  const models = loadStaticModels();
-  assert.deepEqual([...models.keys()], STATIC_MODEL_IDS);
-  assert.deepEqual(models.get("glm-5.3").limit, { context: 1_000_000, output: 131_072 });
-  assert.equal(models.get("glm-5.3").reasoning, true);
-  assert.deepEqual(models.get("glm-5.3-flash").modalities.input, ["text", "image", "video", "pdf"]);
-});
-
-test("accounts without a system token use the static models and never query quota", async (context) => {
-  let requests = 0;
-  context.mock.method(globalThis, "fetch", async () => {
-    requests += 1;
-    throw new Error("network should not be called");
-  });
-  const plugin = await UnionTechPlugin();
-  const provider = {
-    id: "uniontech",
-    api: "plugin://uniontech/v1",
-    npm: "@ai-sdk/openai-compatible",
-    models: { "glm-5.3": { limit: { context: 4096, output: 512 } } },
-  };
-  const auth = { type: "api", key: "static-api-key", metadata: { jobId: "UT005218" } };
-
-  const models = await plugin.provider.models(provider, { auth });
-  assert.deepEqual(Object.keys(models), STATIC_MODEL_IDS);
-  assert.deepEqual(models["glm-5.3"].limit, { context: 4096, output: 512 });
-  assert.equal(models["glm-5.3"].capabilities.reasoning, true);
-  assert.equal(models["glm-5.3"].providerID, "uniontech");
-
-  const usage = await plugin.auth.usage(async () => auth, provider);
-  assert.equal(usage.signIn, "kept");
-  assert.match(usage.error, /系统访问令牌/);
-  assert.deepEqual(await plugin.auth.loader(async () => auth), {
-    apiKey: "static-api-key",
-    baseURL: "https://ai.uniontech.com/UT005218/v1",
-  });
-  assert.equal(requests, 0);
-});
-
 test("requestJson uses the fixed UnionTech host", async () => {
   const seen = [];
   const fetchImpl = async (url) => {
@@ -407,7 +355,7 @@ test("requestJson retries a transient server error", async () => {
 test("parseAccountImport reads JSON only", () => {
   assert.deepEqual(
     parseAccountImport('[{"systemToken":"s1","apiKey":"k1","email":"a@x"}]'),
-    [{ systemToken: "s1", jobId: "", apiKey: "k1", email: "a@x" }],
+    [{ systemToken: "s1", apiKey: "k1", email: "a@x" }],
   );
   const invalid = parseAccountImport("s2,k2,b@x");
   assert.equal(invalid.length, 1);
@@ -422,12 +370,7 @@ test("parseAccountImport retains invalid rows without exposing credentials", () 
     null,
   ]));
   assert.equal(results.length, 3);
-  assert.deepEqual(results[0], {
-    systemToken: "valid-system",
-    jobId: "",
-    apiKey: "valid-key",
-    email: "",
-  });
+  assert.deepEqual(results[0], { systemToken: "valid-system", apiKey: "valid-key", email: "" });
   assert.equal(results[1].type, "failed");
   assert.match(results[1].error, /apiKey/);
   assert.equal(results[1].accountId, "invalid@example.com");
@@ -445,42 +388,12 @@ test("parseAccountImport preserves credential aliases and JSON wrapper formats",
   }));
   const expected = tokenKeys.map((_key, index) => ({
     systemToken: `alias-system-${index}`,
-    jobId: "",
     apiKey: `alias-key-${index}`,
     email: "",
   }));
   assert.deepEqual(parseAccountImport(JSON.stringify(accounts)), expected);
   assert.deepEqual(parseAccountImport(JSON.stringify({ accounts })), expected);
   assert.deepEqual(parseAccountImport(JSON.stringify(accounts[0])), [expected[0]]);
-});
-
-test("parseAccountImport allows a missing system token when a job id is provided", () => {
-  const results = parseAccountImport(JSON.stringify([
-    { jobId: "UT005218", apiKey: "key-1" },
-    { job_id: "UT005219", apiKey: "key-2", email: "b@example.com" },
-    { systemToken: "system-token", apiKey: "key-3" },
-    { apiKey: "key-4" },
-  ]));
-  assert.deepEqual(results[0], {
-    systemToken: "",
-    jobId: "UT005218",
-    apiKey: "key-1",
-    email: "",
-  });
-  assert.deepEqual(results[1], {
-    systemToken: "",
-    jobId: "UT005219",
-    apiKey: "key-2",
-    email: "b@example.com",
-  });
-  assert.deepEqual(results[2], {
-    systemToken: "system-token",
-    jobId: "",
-    apiKey: "key-3",
-    email: "",
-  });
-  assert.equal(results[3].type, "failed");
-  assert.match(results[3].error, /工号/);
 });
 
 test("importAccounts reports each invalid row and file while importing valid accounts", async () => {
@@ -509,26 +422,6 @@ test("importAccounts reports each invalid row and file while importing valid acc
     .map((request) => request.authorization), ["Bearer mixed-import-first", "Bearer mixed-import-last"]);
 });
 
-test("importAccounts imports an account without a system token through /v1/models only", async () => {
-  const requests = [];
-  const fetchImpl = async (url, { headers }) => {
-    requests.push({ url, authorization: headers.Authorization });
-    if (url.includes("/v1/models")) return jsonResponse({ data: [] });
-    throw new Error(`unexpected URL ${url}`);
-  };
-  const results = await importAccounts([
-    JSON.stringify([{ jobId: "UT005218", apiKey: "tokenless-key", email: "b@example.com" }]),
-  ], { fetchImpl });
-  assert.equal(results.length, 1);
-  assert.equal(results[0].type, "success");
-  assert.equal(results[0].key, "tokenless-key");
-  assert.deepEqual(results[0].metadata, { jobId: "UT005218", email: "b@example.com" });
-  assert.deepEqual(requests, [{
-    url: "https://ai.uniontech.com/UT005218/v1/models",
-    authorization: "Bearer tokenless-key",
-  }]);
-});
-
 test("importAccounts reports invalid and empty JSON inputs without making requests", async () => {
   const results = await importAccounts([
     "not JSON",
@@ -542,7 +435,7 @@ test("importAccounts reports invalid and empty JSON inputs without making reques
   assert.ok(results.every((result) => result.type === "failed"));
   assert.match(results[1].error, /第 2 个文件.*账号/);
   assert.match(results[2].error, /第 3 个文件.*为空/);
-  assert.match(results[8].error, /第 4 个文件，第 6 项.*工号/);
+  assert.match(results[8].error, /第 4 个文件，第 6 项.*systemToken/);
   assert.ok(!JSON.stringify(results).includes("do-not-display-api-key"));
 });
 
@@ -663,22 +556,6 @@ test("providerConfig uses an internal API placeholder", () => {
   assert.equal(providerConfig({}).api, "plugin://uniontech/v1");
 });
 
-test("credential form makes the system token optional and asks for a job id", async () => {
-  const plugin = await UnionTechPlugin();
-  const prompts = plugin.auth.methods[0].prompts;
-  const systemToken = prompts.find((prompt) => prompt.key === "systemToken");
-  const jobId = prompts.find((prompt) => prompt.key === "jobId");
-  const apiKey = prompts.find((prompt) => prompt.key === "apiKey");
-  assert.equal(systemToken.validate(""), undefined);
-  assert.equal(jobId.validate(""), undefined);
-  assert.equal(jobId.type, "text");
-  assert.equal(jobId.condition({ systemToken: "" }), true);
-  assert.equal(jobId.condition({}), true);
-  assert.equal(jobId.condition({ systemToken: "system-token" }), false);
-  assert.equal(typeof apiKey.validate(""), "string");
-  assert.equal(apiKey.validate("api-key"), undefined);
-});
-
 test("authorizeAccount validates the API key through /v1/models", async () => {
   const seen = [];
   const fetchImpl = async (url) => {
@@ -736,44 +613,4 @@ test("authorizeAccount rejects a refused API key", async () => {
   );
   assert.equal(result.type, "failed");
   assert.match(result.error, /API Key/);
-});
-
-test("authorizeAccount without a system token validates the API key for the given job id", async () => {
-  const seen = [];
-  const fetchImpl = async (url) => {
-    seen.push(url);
-    if (url.includes("/v1/models")) return jsonResponse({ data: [] });
-    throw new Error(`unexpected URL ${url}`);
-  };
-
-  const result = await authorizeAccount(
-    { jobId: "UT005218", apiKey: "api-key", email: "a@example.com" },
-    { fetchImpl },
-  );
-
-  assert.equal(result.type, "success");
-  assert.equal(result.key, "api-key");
-  assert.deepEqual(result.metadata, { jobId: "UT005218", email: "a@example.com" });
-  assert.deepEqual(seen, ["https://ai.uniontech.com/UT005218/v1/models"]);
-});
-
-test("authorizeAccount without a system token uses the job id as the account name when email is absent", async () => {
-  const result = await authorizeAccount({ jobId: "UT005219", apiKey: "api-key" }, {
-    fetchImpl: async () => jsonResponse({ data: [] }),
-  });
-  assert.equal(result.type, "success");
-  assert.deepEqual(result.metadata, { jobId: "UT005219", email: "UT005219" });
-});
-
-test("authorizeAccount without a system token requires a job id", async () => {
-  let requests = 0;
-  const result = await authorizeAccount({ apiKey: "api-key" }, {
-    fetchImpl: async () => {
-      requests += 1;
-      return jsonResponse({ data: [] });
-    },
-  });
-  assert.equal(result.type, "failed");
-  assert.match(result.error, /工号/);
-  assert.equal(requests, 0);
 });
