@@ -472,6 +472,7 @@ export function usageFromQuota(payload, account = {}, now = new Date()) {
 export function modelsFromQuota(payload) {
   const domestic = domesticGroup(payload);
   const ids = [];
+  // 空数组是上游明确返回的权威空列表；只有缺失或非数组才按畸形响应处理。
   if (!Array.isArray(domestic?.models)) {
     throw new Error("UnionTech 配额响应缺少有效的模型列表");
   }
