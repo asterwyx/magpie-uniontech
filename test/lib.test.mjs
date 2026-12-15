@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import UnionTechPlugin from "../index.mjs";
 
 import {
@@ -321,6 +323,33 @@ test("the models hook returns an empty list without mutating the provider or inv
   assert.equal(usage.windows[0].used, 1.6);
   assert.deepEqual(await plugin.provider.models(provider, { auth }), {});
   assert.equal(requests, 1);
+});
+
+test("an empty upstream model list stays authoritative when metadata lookup fails", async (context) => {
+  const systemToken = "empty-models-catalog-down";
+  const quota = structuredClone(QUOTA);
+  quota.groups[0].models = [];
+  const seen = [];
+  context.mock.method(globalThis, "fetch", async (url) => {
+    seen.push(url);
+    if (url.endsWith("/api/me/quota")) return jsonResponse(quota);
+    if (url === "https://models.opencode.ai/models.json") {
+      return jsonResponse({ detail: "catalog unavailable" }, 503);
+    }
+    throw new Error(`unexpected URL ${url}`);
+  });
+  const plugin = await UnionTechPlugin({
+    directory: join(tmpdir(), `magpie-uniontech-empty-list-${process.pid}`),
+  });
+  const provider = {
+    id: "uniontech",
+    models: { "declared-model": { id: "declared-model" } },
+  };
+  const auth = { key: "fixture-key", metadata: { accessToken: systemToken } };
+  assert.deepEqual(await plugin.provider.models(provider, { auth }), {});
+  assert.deepEqual(provider.models, { "declared-model": { id: "declared-model" } });
+  assert.ok(seen.some((url) => url.endsWith("/api/me/quota")));
+  assert.ok(seen.some((url) => url === "https://models.opencode.ai/models.json"));
 });
 
 test("requestJson uses the fixed UnionTech host", async () => {

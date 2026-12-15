@@ -123,6 +123,8 @@ export default async function UnionTechPlugin(input = {}) {
             loadModelsDev({ signal, cacheFile }),
           ]);
           const ids = modelsFromQuota(quota);
+          // 上游正确返回空列表时按权威结果处理：返回 {} 清空该提供商模型，不回退。
+          if (!ids.length) return {};
           return Object.fromEntries(
             ids.map((id) => [id, modelForHost(provider, id, catalog.get(id.toLowerCase())?.entry)]),
           );
