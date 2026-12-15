@@ -84,6 +84,16 @@ test("explicitly disabled model capabilities remain false for the host", () => {
   });
 });
 
+test("configured model names override catalog names", () => {
+  const model = modelForHost({
+    ...PROVIDER,
+    models: {
+      "fixture-model": { name: "Configured Fixture" },
+    },
+  }, "fixture-model", { name: "Catalog Fixture" });
+  assert.equal(model.name, "Configured Fixture");
+});
+
 test("inferred image model capabilities also use the host format", () => {
   const model = modelForHost(PROVIDER, "fixture-image");
   assert.equal(model.capabilities.input.image, true);

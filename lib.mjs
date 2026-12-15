@@ -361,7 +361,7 @@ export function modelForHost(provider, id, entry) {
     ...existing,
     id,
     providerID: provider.id ?? PROVIDER_ID,
-    name: metadata.name,
+    name: existing.name || metadata.name,
     api: {
       ...existing.api,
       id: existing.api?.id ?? id,
