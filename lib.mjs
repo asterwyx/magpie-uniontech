@@ -582,7 +582,7 @@ export async function requestJson(
       const text = await response.text();
       operationSignal.throwIfAborted();
       if (!response.ok) {
-        if (response.status === 401 || response.status === 403) {
+        if (response.status === 401) {
           throw errorWithStatus(
             unauthorizedMessage || `HTTP ${response.status}`,
             response.status,
