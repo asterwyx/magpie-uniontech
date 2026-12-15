@@ -13,6 +13,7 @@ import {
   naturalResetAt,
   parseAccountImport,
   providerConfig,
+  readModelIds,
   readQuotaCached,
   requestJson,
   usageFromQuota,
@@ -613,4 +614,94 @@ test("authorizeAccount rejects a refused API key", async () => {
   );
   assert.equal(result.type, "failed");
   assert.match(result.error, /API Key/);
+});
+
+test("usage marks only 401 as expired and keeps 403 as a plain HTTP error", async (context) => {
+  context.mock.method(globalThis, "fetch", async (url, { headers }) => {
+    assert.equal(url, "https://ai.uniontech.com/api/me/quota");
+    if (headers.Authorization === "Bearer usage-401-token") {
+      return jsonResponse({ detail: "unauthorized" }, 401);
+    }
+    if (headers.Authorization === "Bearer usage-403-token") {
+      return jsonResponse({ detail: "forbidden by waf" }, 403);
+    }
+    throw new Error(`unexpected authorization ${headers.Authorization}`);
+  });
+  const plugin = await UnionTechPlugin();
+  const usageFor = (systemToken) => plugin.auth.usage(
+    async () => ({ key: "fixture-api-key", metadata: { accessToken: systemToken } }),
+    {},
+  );
+
+  const unauthorized = await usageFor("usage-401-token");
+  assert.equal(unauthorized.signIn, "expired");
+  assert.match(unauthorized.error, /系统访问令牌无效或已过期/);
+
+  const forbidden = await usageFor("usage-403-token");
+  assert.equal(forbidden.signIn, "kept");
+  assert.match(forbidden.error, /HTTP 403/);
+  assert.match(forbidden.error, /forbidden by waf/);
+  assert.doesNotMatch(forbidden.error, /无效或已过期/);
+});
+
+test("models hook marks only 401 as expired and keeps 403 as a plain HTTP error", async (context) => {
+  context.mock.method(globalThis, "fetch", async (url, { headers }) => {
+    if (url.endsWith("/api/me/quota")) {
+      if (headers.Authorization === "Bearer models-401-token") {
+        return jsonResponse({ detail: "unauthorized" }, 401);
+      }
+      if (headers.Authorization === "Bearer models-403-token") {
+        return jsonResponse({ detail: "forbidden by waf" }, 403);
+      }
+      throw new Error(`unexpected authorization ${headers.Authorization}`);
+    }
+    assert.equal(url, "https://models.opencode.ai/models.json");
+    return jsonResponse({});
+  });
+  const plugin = await UnionTechPlugin();
+  const modelsFor = (systemToken) => plugin.provider.models(
+    { id: "uniontech", models: {} },
+    { auth: { key: "fixture-api-key", metadata: { accessToken: systemToken } } },
+  );
+
+  await assert.rejects(modelsFor("models-401-token"), (error) => {
+    assert.equal(error.status, 401);
+    assert.equal(error.signIn, "expired");
+    assert.match(error.message, /系统访问令牌无效或已过期/);
+    return true;
+  });
+
+  await assert.rejects(modelsFor("models-403-token"), (error) => {
+    assert.equal(error.status, 403);
+    assert.equal(error.signIn, undefined);
+    assert.match(error.message, /HTTP 403/);
+    assert.match(error.message, /forbidden by waf/);
+    assert.doesNotMatch(error.message, /无效或已过期/);
+    return true;
+  });
+});
+
+test("readModelIds treats 401 as an invalid key and 403 as a plain HTTP error", async () => {
+  for (const status of [401, 403]) {
+    await assert.rejects(
+      readModelIds("UT000001", `models-key-${status}`, {
+        fetchImpl: async (url, { headers }) => {
+          assert.equal(url, "https://ai.uniontech.com/UT000001/v1/models");
+          assert.equal(headers.Authorization, `Bearer models-key-${status}`);
+          return jsonResponse({ detail: "forbidden by waf" }, status);
+        },
+      }),
+      (error) => {
+        assert.equal(error.status, status);
+        if (status === 401) {
+          assert.match(error.message, /API Key 无效或已过期/);
+        } else {
+          assert.match(error.message, /读取 UnionTech 模型列表失败：HTTP 403/);
+          assert.match(error.message, /forbidden by waf/);
+          assert.doesNotMatch(error.message, /API Key 无效或已过期/);
+        }
+        return true;
+      },
+    );
+  }
 });

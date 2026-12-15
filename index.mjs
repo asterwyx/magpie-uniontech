@@ -97,7 +97,7 @@ export default async function UnionTechPlugin(input = {}) {
           return usageFromQuota(quota, account);
         } catch (error) {
           const status = error?.status;
-          if (status === 401 || status === 403) {
+          if (status === 401) {
             return {
               error: "系统访问令牌无效或已过期，请重新登录",
               signIn: "expired",
@@ -127,7 +127,7 @@ export default async function UnionTechPlugin(input = {}) {
             ids.map((id) => [id, modelForHost(provider, id, catalog.get(id.toLowerCase())?.entry)]),
           );
         } catch (error) {
-          if (error?.status === 401 || error?.status === 403) {
+          if (error?.status === 401) {
             error.signIn = "expired";
           }
           throw error;
