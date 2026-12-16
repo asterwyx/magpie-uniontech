@@ -50,6 +50,8 @@ const QUOTA = {
 const NOW = new Date("2026-11-23T02:00:00Z");
 const DAY_RESET = "2026-11-23T16:00:00.000Z";
 const MONTH_RESET = "2026-11-30T16:00:00.000Z";
+const DAY_SPAN = 86_400;
+const MONTH_SPAN = 2_592_000;
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -83,7 +85,7 @@ test("naturalResetAt uses natural days and months in Asia/Shanghai", () => {
   assert.equal(naturalResetAt(NOW, "month"), MONTH_RESET);
 });
 
-test("usageFromQuota shows fixed categories and natural reset times", () => {
+test("usageFromQuota reports daily and monthly spans with natural reset times", () => {
   const usage = usageFromQuota(QUOTA, {
     displayName: "Test User",
     email: "test@example.com",
@@ -92,8 +94,8 @@ test("usageFromQuota shows fixed categories and natural reset times", () => {
   assert.equal(usage.plan, "UnionTech");
   assert.equal(usage.user, "Test User");
   assert.deepEqual(usage.windows, [
-    { name: "日额度", used: 1.6, resetsAt: DAY_RESET },
-    { name: "月额度", used: 8.2, resetsAt: MONTH_RESET },
+    { name: "日额度", span: DAY_SPAN, used: 1.6, resetsAt: DAY_RESET },
+    { name: "月额度", span: MONTH_SPAN, used: 8.2, resetsAt: MONTH_RESET },
   ]);
 });
 
@@ -118,8 +120,8 @@ test("usageFromQuota keeps the same categories for incomplete accounts", () => {
   );
   assert.equal(usage.user, "Another User");
   assert.deepEqual(usage.windows, [
-    { name: "日额度", display: "—", resetsAt: DAY_RESET },
-    { name: "月额度", display: "—", resetsAt: MONTH_RESET },
+    { name: "日额度", span: DAY_SPAN, display: "—", resetsAt: DAY_RESET },
+    { name: "月额度", span: MONTH_SPAN, display: "—", resetsAt: MONTH_RESET },
   ]);
 });
 
@@ -129,8 +131,8 @@ test("usageFromQuota shows both categories when no quota group exists", () => {
   }, NOW);
   assert.equal(usage.user, "");
   assert.deepEqual(usage.windows, [
-    { name: "日额度", display: "—", resetsAt: DAY_RESET },
-    { name: "月额度", display: "—", resetsAt: MONTH_RESET },
+    { name: "日额度", span: DAY_SPAN, display: "—", resetsAt: DAY_RESET },
+    { name: "月额度", span: MONTH_SPAN, display: "—", resetsAt: MONTH_RESET },
   ]);
 });
 
@@ -146,8 +148,8 @@ test("usageFromQuota falls back to configured account identity without user", ()
   assert.equal(usageFromQuota(payload, { jobId: "UT000001" }, NOW).user, "UT000001");
   assert.equal(usageFromQuota(payload, {}, NOW).user, "");
   assert.deepEqual(usageFromQuota(payload, {}, NOW).windows, [
-    { name: "日额度", used: 1.6, resetsAt: DAY_RESET },
-    { name: "月额度", used: 8.2, resetsAt: MONTH_RESET },
+    { name: "日额度", span: DAY_SPAN, used: 1.6, resetsAt: DAY_RESET },
+    { name: "月额度", span: MONTH_SPAN, used: 8.2, resetsAt: MONTH_RESET },
   ]);
 });
 
@@ -164,8 +166,8 @@ test("usageFromQuota treats nonnumeric values as unknown rather than exhausted",
       }],
     }, {}, NOW);
     assert.deepEqual(usage.windows, [
-      { name: "日额度", display: "—", resetsAt: DAY_RESET },
-      { name: "月额度", display: "—", resetsAt: MONTH_RESET },
+      { name: "日额度", span: DAY_SPAN, display: "—", resetsAt: DAY_RESET },
+      { name: "月额度", span: MONTH_SPAN, display: "—", resetsAt: MONTH_RESET },
     ]);
   }
 });
@@ -180,8 +182,8 @@ test("usageFromQuota preserves numeric zero and accepts nonempty numeric strings
       }],
     }, {}, NOW);
     assert.deepEqual(usage.windows, [
-      { name: "日额度", used: 100, resetsAt: DAY_RESET },
-      { name: "月额度", used: 1.6, resetsAt: MONTH_RESET },
+      { name: "日额度", span: DAY_SPAN, used: 100, resetsAt: DAY_RESET },
+      { name: "月额度", span: MONTH_SPAN, used: 1.6, resetsAt: MONTH_RESET },
     ]);
   }
 });
