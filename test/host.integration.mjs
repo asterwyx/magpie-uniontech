@@ -213,6 +213,7 @@ test("official magpie host receives model capabilities, prices and account-scope
       100 - account.dailyRemaining,
       100 - account.monthlyRemaining,
     ]);
+    assert.deepEqual(usage.windows.map((window) => window.span), [86_400, 2_592_000]);
     const reply = await call("fetch", {
       provider: "uniontech",
       account: account.slot,

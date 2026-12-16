@@ -469,6 +469,8 @@ function usedPercent(remainingPercent) {
 }
 
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
+const DAY_SPAN_SECONDS = 24 * 60 * 60;
+const MONTH_SPAN_SECONDS = 30 * 24 * 60 * 60;
 
 export function naturalResetAt(now, unit) {
   const shifted = new Date(now.getTime() + SHANGHAI_OFFSET_MS);
@@ -481,10 +483,10 @@ export function naturalResetAt(now, unit) {
   return new Date(next - SHANGHAI_OFFSET_MS).toISOString();
 }
 
-function quotaWindow(name, remaining, resetsAt) {
+function quotaWindow(name, remaining, resetsAt, span) {
   const used = usedPercent(remaining);
-  if (used === null) return { name, display: "—", resetsAt };
-  return { name, used, resetsAt };
+  if (used === null) return { name, span, display: "—", resetsAt };
+  return { name, span, used, resetsAt };
 }
 
 function accountUser(account, user) {
@@ -510,11 +512,13 @@ export function usageFromQuota(payload, account = {}, now = new Date()) {
         "日额度",
         domestic?.remaining_daily_percent,
         naturalResetAt(now, "day"),
+        DAY_SPAN_SECONDS,
       ),
       quotaWindow(
         "月额度",
         domestic?.remaining_monthly_percent,
         naturalResetAt(now, "month"),
+        MONTH_SPAN_SECONDS,
       ),
     ],
   };
