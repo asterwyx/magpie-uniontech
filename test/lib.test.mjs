@@ -290,22 +290,19 @@ test("modelConfig retains known upstream modalities Magpie cannot flag", () => {
   assert.deepEqual(config.modalities.output, ["3d", "vector"]);
 });
 
-test("buildModelsDevIndex prefers the upstream vendor over resellers", () => {
+test("buildModelsDevIndex indexes provider-qualified model ids", () => {
   const index = buildModelsDevIndex({
-    "reseller/glm-5.2": { name: "Reseller GLM" },
     "zhipuai/glm-5.2": { name: "GLM-5.2" },
   });
   assert.equal(index.get("glm-5.2").provider, "zhipuai");
   assert.equal(index.get("glm-5.2").entry.name, "GLM-5.2");
 });
 
-test("loadModelsDev falls back to an alternate mirror", async () => {
-  const seen = [];
+test("loadModelsDev falls back to the cached catalog when a refresh fails", async () => {
+  let requests = 0;
   const fetchImpl = async (url) => {
-    seen.push(url);
-    if (url !== "https://models.opencode.ai/models.json") {
-      throw new Error("unreachable");
-    }
+    requests += 1;
+    assert.equal(url, "https://models.opencode.ai/models.json");
     return jsonResponse({
       "deepseek/deepseek-v4-pro-0813": {
         name: "DeepSeek V4 Pro 0813",
@@ -316,9 +313,18 @@ test("loadModelsDev falls back to an alternate mirror", async () => {
       },
     });
   };
-  const index = await loadModelsDev({ fetchImpl, force: true });
-  assert.equal(index.get("deepseek-v4-pro-0813").entry.name, "DeepSeek V4 Pro 0813");
-  assert.ok(seen.includes("https://models.opencode.ai/models.json"));
+  const first = await loadModelsDev({ fetchImpl, force: true });
+  const second = await loadModelsDev({
+    fetchImpl: async (url) => {
+      requests += 1;
+      assert.equal(url, "https://models.opencode.ai/models.json");
+      throw new Error("catalog refresh failed");
+    },
+    force: true,
+  });
+  assert.equal(second, first);
+  assert.equal(second.get("deepseek-v4-pro-0813").entry.name, "DeepSeek V4 Pro 0813");
+  assert.equal(requests, 2);
 });
 
 test("loadModelsDev follows ETag with If-None-Match", async () => {
@@ -575,6 +581,7 @@ test("importAccounts reports each invalid row and file while importing valid acc
   assert.match(results[1].error, /第 1 个文件，第 2 项.*apiKey/);
   assert.equal(results[1].accountId, "invalid@example.com");
   assert.match(results[2].error, /第 2 个文件.*JSON/);
+  assert.match(results[2].error, /^第 2 个文件：文件内容不是有效的 JSON$/);
   assert.match(results[3].error, /第 3 个文件，第 1 项.*对象/);
   assert.ok(!JSON.stringify(results).includes("do-not-display"));
   assert.equal(requests.length, 4);
@@ -593,8 +600,11 @@ test("importAccounts reports invalid and empty JSON inputs without making reques
   });
   assert.equal(results.length, 9);
   assert.ok(results.every((result) => result.type === "failed"));
+  assert.match(results[0].error, /^第 1 个文件：文件内容不是有效的 JSON$/);
   assert.match(results[1].error, /第 2 个文件.*账号/);
+  assert.match(results[1].error, /^第 2 个文件：JSON 未包含任何账号$/);
   assert.match(results[2].error, /第 3 个文件.*为空/);
+  assert.match(results[2].error, /^第 3 个文件：文件内容为空；请提供账号 JSON$/);
   assert.match(results[8].error, /第 4 个文件，第 6 项.*systemToken/);
   assert.ok(!JSON.stringify(results).includes("do-not-display-api-key"));
 });

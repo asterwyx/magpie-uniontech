@@ -274,6 +274,28 @@ test("each account reuses only its latest raw quota without changing older snaps
   assert.deepEqual(first, quota(80));
 });
 
+test("quota cache honors an explicit ttl longer than the default", async (context) => {
+  let now = NOW;
+  context.mock.method(Date, "now", () => now);
+  let requests = 0;
+  const token = "long-lived-quota-cache";
+  const fetchImpl = async () => {
+    requests += 1;
+    return jsonResponse(quota(requests === 1 ? 80 : 60));
+  };
+
+  const first = await readQuotaCached(token, { fetchImpl, ttlMs: 60_000 });
+  now += 45_000;
+  assert.equal(await readQuotaCached(token, { fetchImpl, ttlMs: 60_000 }), first);
+  assert.equal(requests, 1);
+
+  now += 15_000;
+  const fresh = await readQuotaCached(token, { fetchImpl, ttlMs: 60_000 });
+  assert.notEqual(fresh, first);
+  assert.deepEqual(fresh, quota(60));
+  assert.equal(requests, 2);
+});
+
 for (const responseDelay of [10_000, 14_999]) {
   test(`a quota response taking ${responseDelay}ms succeeds once for shared readers within the total budget`, async (context) => {
     const tick = mockRequestTimers(context);

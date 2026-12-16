@@ -113,26 +113,6 @@ export function authParts(auth) {
   };
 }
 
-const MODELS_DEV_PRIORITY = [
-  "deepseek",
-  "zhipuai",
-  "moonshotai",
-  "minimax",
-  "alibaba",
-  "openai",
-  "anthropic",
-  "google",
-  "bfl",
-  "black-forest-labs",
-  "fal",
-  "replicate",
-];
-
-function providerRank(provider) {
-  const rank = MODELS_DEV_PRIORITY.indexOf(provider);
-  return rank === -1 ? MODELS_DEV_PRIORITY.length : rank;
-}
-
 export function buildModelsDevIndex(payload) {
   const index = new Map();
   if (!payload || typeof payload !== "object") return index;
@@ -144,11 +124,7 @@ export function buildModelsDevIndex(payload) {
     const id = slash > 0 ? key.slice(slash + 1) : key;
     if (!id) continue;
     const lower = id.toLowerCase();
-    const previous = index.get(lower);
-    if (previous && providerRank(previous.provider) <= providerRank(provider)) {
-      continue;
-    }
-    index.set(lower, { provider, entry });
+    if (!index.has(lower)) index.set(lower, { provider, entry });
   }
   return index;
 }
@@ -626,7 +602,6 @@ export async function requestJson(
   for (const [key, cooldown] of requestCooldowns) {
     if (cooldown.until <= startedAt) requestCooldowns.delete(key);
   }
-  let lastError;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     operationSignal.throwIfAborted();
     const cooldown = requestCooldowns.get(cooldownKey);
@@ -681,7 +656,6 @@ export async function requestJson(
       if (error?.status && !retryableStatus(error.status)) {
         throw error;
       }
-      lastError = error;
       if (attempt < attempts) {
         if (retryAt !== undefined) retryDelayMs = Math.max(0, Math.ceil(retryAt - performance.now()));
         if (retryDelayMs >= deadline - performance.now()) throw error;
@@ -691,7 +665,6 @@ export async function requestJson(
       throw error;
     }
   }
-  throw lastError;
 }
 
 export async function readQuota(
@@ -757,7 +730,9 @@ export async function readQuotaCached(
   pruneQuotaCache(now);
   if (!force) {
     const cached = quotaCache.get(key);
-    if (cached && now - cached.at < ttlMs) return cached.data;
+    if (cached && now < cached.expiresAt && now - cached.at < ttlMs) {
+      return cached.data;
+    }
   }
   const pending = quotaInflight.get(key);
   if (pending && !pending.aborted) {
@@ -790,7 +765,7 @@ export async function readQuotaCached(
       if (at >= resetAt) continue;
       quotaCache.set(key, {
         at,
-        expiresAt: Math.min(at + QUOTA_CACHE_MS, resetAt),
+        expiresAt: Math.min(at + ttlMs, resetAt),
         data,
       });
       pruneQuotaCache(at);
@@ -921,22 +896,27 @@ function importEntry(value) {
   };
 }
 
-export function parseAccountImport(text) {
+function parseAccountFile(text) {
   const raw = String(text ?? "").trim();
-  if (!raw) return [{ type: "failed", error: "文件内容为空；请提供账号 JSON" }];
-  let values;
+  if (!raw) return { error: "文件内容为空；请提供账号 JSON" };
+  let parsed;
   try {
-    const parsed = JSON.parse(raw);
-    values = Array.isArray(parsed)
-      ? parsed
-      : Array.isArray(parsed?.accounts)
-        ? parsed.accounts
-        : [parsed];
+    parsed = JSON.parse(raw);
   } catch {
-    return [{ type: "failed", error: "文件内容不是有效的 JSON" }];
+    return { error: "文件内容不是有效的 JSON" };
   }
-  if (!values.length) return [{ type: "failed", error: "JSON 未包含任何账号" }];
-  return values.map(importEntry);
+  const values = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.accounts)
+      ? parsed.accounts
+      : [parsed];
+  if (!values.length) return { error: "JSON 未包含任何账号" };
+  return { entries: values.map(importEntry) };
+}
+
+export function parseAccountImport(text) {
+  const { error, entries } = parseAccountFile(text);
+  return error ? [{ type: "failed", error }] : entries;
 }
 
 async function mapLimit(items, limit, fn) {
@@ -960,10 +940,20 @@ export async function importAccounts(
   { signal, fetchImpl = globalThis.fetch } = {},
 ) {
   const entries = (Array.isArray(texts) ? texts : [])
-    .flatMap((text, fileIndex) => parseAccountImport(text).map((entry, itemIndex) => ({
-      ...entry,
-      position: `第 ${fileIndex + 1} 个文件，第 ${itemIndex + 1} 项`,
-    })));
+    .flatMap((text, fileIndex) => {
+      const { error, entries: rows } = parseAccountFile(text);
+      if (error) {
+        return [{
+          type: "failed",
+          error,
+          position: `第 ${fileIndex + 1} 个文件`,
+        }];
+      }
+      return rows.map((entry, itemIndex) => ({
+        ...entry,
+        position: `第 ${fileIndex + 1} 个文件，第 ${itemIndex + 1} 项`,
+      }));
+    });
   if (!entries.length) {
     return [{ type: "failed", error: "没有识别到账号；请提供 JSON 数组，每项包含 systemToken 和 apiKey" }];
   }
