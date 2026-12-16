@@ -84,6 +84,21 @@ test("explicitly disabled model capabilities remain false for the host", () => {
   });
 });
 
+test("normalized upstream modalities reach host capabilities", () => {
+  const model = modelForHost(PROVIDER, "fixture-model", {
+    modalities: {
+      input: [" TEXT ", "Vision", "unknown"],
+      output: ["IMAGE", 42],
+    },
+  });
+  assert.deepEqual(model.capabilities.input, {
+    text: true, image: true, audio: false, video: false, pdf: false,
+  });
+  assert.deepEqual(model.capabilities.output, {
+    text: false, image: true, audio: false, video: false, pdf: false,
+  });
+});
+
 test("configured model names override catalog names", () => {
   const model = modelForHost({
     ...PROVIDER,
