@@ -29,6 +29,28 @@ const MODELS_DEV_FAIL_TTL_MS = 10 * 60 * 1000;
 const TEXT_MODALITIES = { input: ["text"], output: ["text"] };
 const VISION_MODALITIES = { input: ["text", "image"], output: ["text"] };
 const IMAGE_MODALITIES = { input: ["text", "image"], output: ["image"] };
+const MODALITY_KINDS = ["text", "image", "audio", "video", "pdf"];
+const MODALITY_ALIASES = new Map([
+  ["txt", "text"],
+  ["language", "text"],
+  ["img", "image"],
+  ["images", "image"],
+  ["vision", "image"],
+  ["sound", "audio"],
+  ["sounds", "audio"],
+  ["speech", "audio"],
+  ["voice", "audio"],
+  ["movie", "video"],
+  ["movies", "video"],
+  ["videos", "video"],
+  ["document", "pdf"],
+  ["documents", "pdf"],
+  ["doc", "pdf"],
+  ["docs", "pdf"],
+  ["pdfs", "pdf"],
+]);
+// UCloud's model catalog can return these, but Magpie has no matching capability flags.
+const UNMAPPED_MODALITIES = new Set(["3d", "vector"]);
 
 function textModel(name, context, output, extra = {}) {
   return {
@@ -271,10 +293,63 @@ async function fetchModelsDevSource(source, { signal, fetchImpl, cache }) {
   };
 }
 
+function modalityDescriptor(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "";
+  for (const key of ["type", "name", "id", "value", "modality"]) {
+    if (typeof value[key] === "string") return value[key];
+  }
+  return "";
+}
+
+function modalityValues(value) {
+  if (typeof value === "string") return value.split(/[,|;]/);
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => {
+      if (typeof item === "string") return [item];
+      const descriptor = modalityDescriptor(item);
+      if (descriptor) return [descriptor];
+      if (item && typeof item === "object") {
+        return Object.entries(item)
+          .filter(([, enabled]) => enabled === true || (
+            typeof enabled === "string" && enabled.trim()
+          ))
+          .map(([key]) => key);
+      }
+      return [];
+    });
+  }
+  const descriptor = modalityDescriptor(value);
+  if (descriptor) return [descriptor];
+  if (value && typeof value === "object") {
+    return Object.entries(value)
+      .filter(([, enabled]) => enabled === true || (
+        typeof enabled === "string" && enabled.trim()
+      ))
+      .map(([key]) => key);
+  }
+  return [];
+}
+
+function modalityKind(value) {
+  let token = typeof value === "string"
+    ? value.trim().toLowerCase().replace(/_/g, "-")
+    : "";
+  if (!token) return "";
+  if (token === "application/pdf") return "pdf";
+  const slash = token.indexOf("/");
+  if (slash > 0) token = token.slice(0, slash);
+  if (MODALITY_KINDS.includes(token)) return token;
+  if (MODALITY_ALIASES.has(token)) return MODALITY_ALIASES.get(token);
+  return UNMAPPED_MODALITIES.has(token) ? token : "";
+}
+
 function modalityList(value, fallback) {
-  return Array.isArray(value) && value.length > 0
-    ? value.filter((item) => typeof item === "string")
-    : fallback;
+  const known = [];
+  for (const item of modalityValues(value)) {
+    const kind = modalityKind(item);
+    if (kind && !known.includes(kind)) known.push(kind);
+  }
+  return known.length ? known : [...fallback];
 }
 
 function fromModelsDev(id, entry) {
@@ -327,7 +402,7 @@ export function modelConfig(id, entry) {
 
 function modalityFlags(modalities) {
   return Object.fromEntries(
-    ["text", "image", "audio", "video", "pdf"].map((kind) => [kind, modalities.includes(kind)]),
+    MODALITY_KINDS.map((kind) => [kind, modalities.includes(kind)]),
   );
 }
 
@@ -623,7 +698,7 @@ export async function readQuota(
   systemToken,
   { signal, fetchImpl = globalThis.fetch } = {},
 ) {
-  const data = await requestJson(
+  return requestJson(
     QUOTA_PATH,
     { Authorization: `Bearer ${systemToken}` },
     {
@@ -633,10 +708,6 @@ export async function readQuota(
       unauthorizedMessage: "系统访问令牌无效或已过期",
     },
   );
-  if (!data?.user || typeof data.user !== "object") {
-    throw errorWithStatus("UnionTech 配额响应缺少 user 字段");
-  }
-  return data;
 }
 
 const quotaCache = new Map();
@@ -792,7 +863,7 @@ export async function authorizeAccount(
       fetchImpl,
       force: true,
     });
-    const jobId = clean(quota.user.job_id);
+    const jobId = clean(quota?.user?.job_id);
     if (!jobId) {
       return { type: "failed", error: "UnionTech 用户信息缺少 job_id" };
     }
@@ -808,8 +879,8 @@ export async function authorizeAccount(
       metadata: {
         accessToken: systemToken,
         jobId,
-        email: clean(quota.user.email),
-        displayName: clean(quota.user.display_name),
+        email: clean(quota?.user?.email),
+        displayName: clean(quota?.user?.display_name),
       },
     };
   } catch (error) {

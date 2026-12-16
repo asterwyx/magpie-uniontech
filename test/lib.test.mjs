@@ -17,6 +17,7 @@ import {
   providerConfig,
   REQUEST_BUDGET_MS,
   readModelIds,
+  readQuota,
   readQuotaCached,
   requestJson,
   usageFromQuota,
@@ -133,6 +134,23 @@ test("usageFromQuota shows both categories when no quota group exists", () => {
   ]);
 });
 
+test("usageFromQuota falls back to configured account identity without user", () => {
+  const payload = {
+    groups: [{
+      key: "domestic",
+      remaining_daily_percent: 98.4,
+      remaining_monthly_percent: 91.8,
+    }],
+  };
+  assert.equal(usageFromQuota(payload, { displayName: "Configured User" }, NOW).user, "Configured User");
+  assert.equal(usageFromQuota(payload, { jobId: "UT000001" }, NOW).user, "UT000001");
+  assert.equal(usageFromQuota(payload, {}, NOW).user, "");
+  assert.deepEqual(usageFromQuota(payload, {}, NOW).windows, [
+    { name: "日额度", used: 1.6, resetsAt: DAY_RESET },
+    { name: "月额度", used: 8.2, resetsAt: MONTH_RESET },
+  ]);
+});
+
 test("usageFromQuota treats nonnumeric values as unknown rather than exhausted", () => {
   const unknownValues = [
     null, undefined, "", "  ", false, true, [], [0], {}, NaN, Infinity, "Infinity", "invalid",
@@ -205,6 +223,71 @@ test("modelConfig infers models models.dev does not have", () => {
   assert.equal(modelConfig("unknown-image").modalities.output[0], "image");
   assert.equal(modelConfig("unknown-model").name, "unknown-model");
   assert.equal(modelConfig("unknown-vl").attachment, true);
+});
+
+test("modelConfig normalizes modality case, whitespace and aliases", () => {
+  const config = modelConfig("fixture-model", {
+    modalities: {
+      input: [" Text ", "VISION", "speech", "Movie", "document"],
+      output: ["TEXT", "IMG"],
+    },
+  });
+  assert.deepEqual(config.modalities.input, ["text", "image", "audio", "video", "pdf"]);
+  assert.deepEqual(config.modalities.output, ["text", "image"]);
+});
+
+test("modelConfig keeps recognized modalities when other entries are invalid", () => {
+  const config = modelConfig("fixture-model", {
+    modalities: {
+      input: ["TEXT", "unknown", null, 42, {}],
+      output: ["IMAGE", false],
+    },
+  });
+  assert.deepEqual(config.modalities.input, ["text"]);
+  assert.deepEqual(config.modalities.output, ["image"]);
+  assert.equal(config.attachment, undefined);
+});
+
+test("modelConfig falls back only when every modality is unrecognized", () => {
+  const config = modelConfig("unknown-image", {
+    modalities: {
+      input: ["unknown", null, 42, {}],
+      output: ["also-unknown"],
+    },
+  });
+  assert.deepEqual(config.modalities.input, ["text", "image"]);
+  assert.deepEqual(config.modalities.output, ["image"]);
+});
+
+test("modelConfig accepts string, object and descriptor modality forms", () => {
+  const configured = modelConfig("fixture-model", {
+    modalities: {
+      input: "Text, IMAGE",
+      output: { text: true, image: true, video: false },
+    },
+  });
+  assert.deepEqual(configured.modalities.input, ["text", "image"]);
+  assert.deepEqual(configured.modalities.output, ["text", "image"]);
+
+  const described = modelConfig("fixture-model", {
+    modalities: {
+      input: [{ type: "text" }, { name: "Vision" }],
+      output: [{ modality: "TEXT" }],
+    },
+  });
+  assert.deepEqual(described.modalities.input, ["text", "image"]);
+  assert.deepEqual(described.modalities.output, ["text"]);
+});
+
+test("modelConfig retains known upstream modalities Magpie cannot flag", () => {
+  const config = modelConfig("fixture-model", {
+    modalities: {
+      input: ["TEXT"],
+      output: ["3D", "vector"],
+    },
+  });
+  assert.deepEqual(config.modalities.input, ["text"]);
+  assert.deepEqual(config.modalities.output, ["3d", "vector"]);
 });
 
 test("buildModelsDevIndex prefers the upstream vendor over resellers", () => {
@@ -353,6 +436,38 @@ test("an empty upstream model list stays authoritative when metadata lookup fail
   assert.ok(seen.some((url) => url === "https://models.opencode.ai/models.json"));
 });
 
+test("models hook keeps quota models available without user data", async (context) => {
+  const systemToken = `models-without-user-${process.pid}`;
+  const quota = {
+    groups: [{
+      key: "domestic",
+      models: ["fixture-model"],
+      remaining_daily_percent: 50,
+    }],
+  };
+  context.mock.method(globalThis, "fetch", async (url) => {
+    if (url.endsWith("/api/me/quota")) return jsonResponse(quota);
+    if (url === "https://models.opencode.ai/models.json") {
+      return jsonResponse({
+        "fixture/fixture-model": {
+          name: "Fixture Model",
+          modalities: { input: ["text"], output: ["text"] },
+        },
+      });
+    }
+    throw new Error(`unexpected URL ${url}`);
+  });
+  const plugin = await UnionTechPlugin({
+    directory: join(tmpdir(), `magpie-uniontech-models-without-user-${process.pid}`),
+  });
+  const models = await plugin.provider.models(
+    { id: "uniontech", models: {} },
+    { auth: { key: "fixture-key", metadata: { accessToken: systemToken } } },
+  );
+  assert.ok(models["fixture-model"]);
+  assert.equal(models["fixture-model"].capabilities.input.text, true);
+});
+
 test("requestJson uses the fixed UnionTech host", async () => {
   const seen = [];
   const fetchImpl = async (url) => {
@@ -368,6 +483,20 @@ test("requestJson uses the fixed UnionTech host", async () => {
   assert.deepEqual(result, QUOTA);
   assert.equal(seen.length, 1);
   assert.ok(seen[0].startsWith("https://ai.uniontech.com/"));
+});
+
+test("readQuota accepts a quota response without user", async () => {
+  const payload = {
+    groups: [{
+      key: "domestic",
+      models: ["fixture-model"],
+      remaining_daily_percent: 50,
+    }],
+  };
+  const result = await readQuota("system-token", {
+    fetchImpl: async () => jsonResponse(payload),
+  });
+  assert.deepEqual(result, payload);
 });
 
 test("requestJson retries a transient server error", async () => {
@@ -673,6 +802,28 @@ test("authorizeAccount accepts keys without model list permission but still reje
   );
   assert.equal(unauthorized.type, "failed");
   assert.match(unauthorized.error, /API Key 无效或已过期/);
+});
+
+test("authorizeAccount reports missing user job_id without checking models", async () => {
+  let modelRequests = 0;
+  const result = await authorizeAccount(
+    { systemToken: "authorize-without-user", apiKey: "api-key-without-user" },
+    {
+      fetchImpl: async (url) => {
+        if (url.endsWith("/api/me/quota")) {
+          return jsonResponse({ groups: [{ key: "domestic", models: ["fixture-model"] }] });
+        }
+        if (url.includes("/v1/models")) {
+          modelRequests += 1;
+          return jsonResponse({ data: [] });
+        }
+        throw new Error(`unexpected URL ${url}`);
+      },
+    },
+  );
+  assert.equal(result.type, "failed");
+  assert.match(result.error, /job_id/);
+  assert.equal(modelRequests, 0);
 });
 
 test("plugin request budget stays below the host default model list wait", () => {
